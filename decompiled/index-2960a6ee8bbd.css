@@ -5554,7 +5554,7 @@ to {
 [data-quest]>:not(.uGvF) {
     display:none!important
 }
-body:has([data-quest]) button[aria-label="Ð¡Ð¾Ð·Ð´Ð°ÑÑ Ð¿Ð¾ÑÑ"] {
+body:has([data-quest]) button[aria-label="Создать пост"] {
     visibility:hidden
 }
 [data-quest] {
