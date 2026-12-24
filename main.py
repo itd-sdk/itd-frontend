@@ -1,10 +1,10 @@
 import glob as glob_module
 from collections import Counter
 from datetime import datetime
-from os import environ, makedirs
-from os.path import basename, isdir
+from os import environ, makedirs, remove
+from os.path import basename, dirname, isdir, isfile, join
 from re import compile as re_compile
-from re import findall, search
+from re import IGNORECASE, escape, findall, search
 from re import sub as re_sub
 from shutil import move, rmtree
 from subprocess import PIPE, run
@@ -51,6 +51,8 @@ def get(url):
         if not _solve_ddos_guard(resp):
             break
         resp = session.get(url, headers={"User-Agent": UA})
+    # the site is UTF-8; without a charset in Content-Type requests would decode text/* as Latin-1
+    resp.encoding = "utf-8"
     return resp
 
 
@@ -67,7 +69,8 @@ FORCE = "--force" in argv
 
 print("find scripts")
 scripts = {}  # file name -> content, every <script src> of the page
-for script in BeautifulSoup(get(ORIGIN).text, "html.parser").find_all("script"):
+page_html = get(ORIGIN).text
+for script in BeautifulSoup(page_html, "html.parser").find_all("script"):
     src = script.attrs.get("src")
     if not src:
         continue
@@ -113,7 +116,7 @@ print(f"found {len(page_imports)} pages: {', '.join(page_imports.keys())}")
 expected = set(scripts) | set(dep_files) | lazy_chunks | workers | {info["js_file"] for info in page_imports.values()}
 current = {basename(p) for p in glob_module.glob("raw/**/*", recursive=True) if not isdir(p)}
 # (raw/ may hold more: chunks imported only by other chunks; a change there renames their importers too)
-if expected <= current and glob_module.glob("decompiled/**/*.js", recursive=True) and not FORCE:
+if expected <= current and glob_module.glob("decompiled/**/*.js", recursive=True) and isfile("static/index.html") and not FORCE:
     print("no changes: file hashes are the same as in raw/ (run with --force to update anyway)")
     exit(0)
 if current:
@@ -204,6 +207,82 @@ while pending:
         pending += [n for n in chunk_ref.findall(resp.text) if n not in saved]
 
 print("all files downloaded              ")
+
+# --- Static files of the site: what a build of the client takes from the site besides JS/CSS ---
+# static/ mirrors the site's paths: index.html, assets/ (images, sounds, fonts the bundle references, the chat
+# reaction pictures), files the page loads from the site root, cdn/ (the CDN files and the UI icons).
+# The same rules as itd-backend deploy/frontend/build.ts, so a build needs no access to the site.
+CDN_IN_BUNDLE = "https://cdn.xn--d1ah4a.com"  # how the bundle spells the CDN
+CDN = environ.get("ITD_CDN", CDN_IN_BUNDLE).rstrip("/")  # where its files are downloaded from
+BINARY_EXT = "png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|json|webmanifest"
+static_ref = re_compile(rf"(?<![.\w/])/?assets/((?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.(?:{BINARY_EXT}))")
+root_ref = re_compile(r'(?:href|src|content)="/(?!assets/|/)([^"?#]+\.[a-z0-9]+)"', IGNORECASE)
+cdn_ref = re_compile(escape(CDN_IN_BUNDLE) + r"(/[A-Za-z0-9_./%-]+\.[a-z0-9]+)")
+icon_call = re_compile(r'[(,][\w$]+,\{name:((?:[\w$.!]+\?)?"[a-z0-9_-]+"(?::"[a-z0-9_-]+")?)')
+ICONS = "/public/assets/icons"
+
+bundle = ""
+for path in glob_module.glob("raw/**/*", recursive=True):
+    if path.endswith((".js", ".css")):
+        with open(path, "r", encoding="utf-8") as fl:
+            bundle += fl.read() + "\n"
+
+wanted = {}  # path under static/ -> (url, keep: an existing copy is reused)
+for name in set(static_ref.findall(bundle)):
+    wanted[f"assets/{name}"] = (f"{ORIGIN}/assets/{name}", True)
+# the chat reaction pictures: their names are built in code (`reaction-${n}.webp`) from the picker's table
+if "assets/messenger/artwork/reaction-${" in bundle:
+    for number in set(findall(r'\{emoji:"[^"]*",title:"[^"]*",image:(\d+)\}', bundle)):
+        wanted[f"assets/messenger/artwork/reaction-{number}.webp"] = (f"{ORIGIN}/assets/messenger/artwork/reaction-{number}.webp", True)
+for name in set(root_ref.findall(page_html)):
+    wanted[name] = (f"{ORIGIN}/{name}", False)
+for path in set(cdn_ref.findall(bundle)):
+    wanted[f"cdn{path}"] = (f"{CDN}{path}", False)
+# UI icons: `${CDN}/public/assets/icons/<name>.svg`, names from calls like X(Icon,{name:a?"liked":"like"})
+icons = set()
+if f"{CDN_IN_BUNDLE}{ICONS}" in bundle:
+    icons = {"like", "liked", "comment", "share"}
+    for names in icon_call.findall(bundle):
+        icons.update(findall(r'"([a-z0-9_-]+)"', names))
+    for name in icons:
+        wanted[f"cdn{ICONS}/{name}.svg"] = (f"{CDN}{ICONS}/{name}.svg", False)
+
+
+def is_html(body: bytes):
+    return body[:512].lstrip().lower().startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+
+
+makedirs("static", exist_ok=True)
+with open("static/index.html", "w", encoding="utf-8") as fl:
+    fl.write(page_html)
+static_saved = 0
+static_failed = []
+for path, (url, keep) in sorted(wanted.items()):
+    target = join("static", path)
+    if keep and isfile(target):
+        continue
+    print(f"  [static] {path}                    ", end="\r")
+    resp = get(url)
+    # an anti-bot page served instead of the file must not be saved as the file
+    if resp.status_code != 200 or (not path.endswith((".html", ".htm")) and is_html(resp.content)):
+        # most icon candidates are not icons: a 404 there is expected
+        if not (path.startswith(f"cdn{ICONS}/") and resp.status_code == 404):
+            static_failed.append(f"{path} (HTTP {resp.status_code})")
+        continue
+    makedirs(dirname(target), exist_ok=True)
+    with open(target, "wb") as fl:
+        fl.write(resp.content)
+    static_saved += 1
+
+# files the site no longer references
+keep_paths = {"index.html", *wanted}
+for path in glob_module.glob("static/**/*", recursive=True):
+    rel = path[len("static/"):].replace("\\", "/")
+    if not isdir(path) and rel not in keep_paths:
+        remove(path)
+print(f"static files: {len(wanted)} referenced, {static_saved} downloaded            ")
+for item in static_failed:
+    print(f"  warning: static/{item}")
 
 # --- Decompile all JS in one wakaru call ---
 for name in scripts:
