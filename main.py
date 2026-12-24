@@ -79,6 +79,15 @@ for script in BeautifulSoup(page_html, "html.parser").find_all("script"):
     scripts[name] = get(urljoin(f"{ORIGIN}/", str(src))).text
     print(f", loaded {len(scripts[name].splitlines())} lines")
 assert scripts, "No scripts found on the page"
+# stylesheets and preloads the page links from /assets (the main stylesheet is linked only here, not from JS)
+page_links = {}
+for link in BeautifulSoup(page_html, "html.parser").find_all("link"):
+    href = str(link.attrs.get("href") or "")
+    path = urlparse(href).path
+    if path.startswith("/assets/") and path.endswith((".css", ".js")) and basename(path) not in scripts:
+        print(f"found: {href}", end="")
+        page_links[basename(path)] = get(urljoin(f"{ORIGIN}/", href)).text
+        print(f", loaded {len(page_links[basename(path)])} bytes")
 
 # The page has more than one script now (e.g. checkpoint-observe-*.js): the main bundle is the one with the
 # dependency map of the lazy chunks, otherwise the biggest one
@@ -113,7 +122,7 @@ workers = set(findall(r'serviceWorker\s*\.register\(\s*"/([\w.-]+\.js)"', base_s
 print(f"found {len(page_imports)} pages: {', '.join(page_imports.keys())}")
 
 # File names carry content hashes: the same set of names as in raw/ means nothing changed on the site
-expected = set(scripts) | set(dep_files) | lazy_chunks | workers | {info["js_file"] for info in page_imports.values()}
+expected = set(scripts) | set(page_links) | set(dep_files) | lazy_chunks | workers | {info["js_file"] for info in page_imports.values()}
 current = {basename(p) for p in glob_module.glob("raw/**/*", recursive=True) if not isdir(p)}
 # (raw/ may hold more: chunks imported only by other chunks; a change there renames their importers too)
 if expected <= current and glob_module.glob("decompiled/**/*.js", recursive=True) and isfile("static/index.html") and not FORCE:
@@ -128,7 +137,7 @@ if current:
 print("clear old files")
 clear_dir("raw")
 clear_dir("decompiled")
-for name, content in scripts.items():
+for name, content in {**scripts, **page_links}.items():
     with open(f"raw/{name}", "w", encoding="utf-8") as fl:
         fl.write(content)
 
@@ -285,7 +294,7 @@ for item in static_failed:
     print(f"  warning: static/{item}")
 
 # --- Decompile all JS in one wakaru call ---
-for name in scripts:
+for name in {**scripts, **page_links}:
     file_dest[name] = "raw"  # ensure the page scripts get moved to decompiled/
 all_js_files = [
     f.replace("\\", "/") for f in glob_module.glob("raw/**/*.js", recursive=True)
