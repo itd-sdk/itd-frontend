@@ -56,6 +56,11 @@ def get(url):
     return resp
 
 
+def is_html_text(text: str):
+    """An HTML page (404 or anti-bot) served instead of a script"""
+    return text[:512].lstrip().lower().startswith(("<!doctype html", "<html"))
+
+
 def clear_dir(path):
     try:
         rmtree(path)
@@ -89,11 +94,25 @@ for link in BeautifulSoup(page_html, "html.parser").find_all("link"):
         page_links[basename(path)] = get(urljoin(f"{ORIGIN}/", href)).text
         print(f", loaded {len(page_links[basename(path)])} bytes")
 
-# The page has more than one script now (e.g. checkpoint-observe-*.js): the main bundle is the one with the
-# dependency map of the lazy chunks, otherwise the biggest one
-base_script_name = next((n for n, c in scripts.items() if "__vite__mapDeps" in c), None) or max(
-    scripts, key=lambda n: len(scripts[n])
-)
+# The main bundle is the script with the dependency map of the lazy chunks. Since 26.12 the page links only small
+# loaders (checkpoint-observe-*.js and a loader that imports the bundle), so the scripts they reference are
+# followed until the map turns up; the followed scripts are saved like the page's own
+# "./x.js", "/assets/x.js", a full URL, or a bare "x.js" (new URL("x.js", import.meta.url)); misses are 404s
+script_ref = re_compile(r'["\'`(](?:\./|/?assets/|https?://[^"\'`\s]*/assets/)?([\w.-]+\.js)["\'`)]')
+loaded = dict(scripts)
+queue = list(scripts)
+while queue and not any("__vite__mapDeps" in c for c in scripts.values()):
+    for name in script_ref.findall(loaded[queue.pop(0)]):
+        if name in loaded:
+            continue
+        resp = get(f"{ORIGIN}/assets/{name}")
+        if resp.status_code != 200 or is_html_text(resp.text):
+            continue
+        print(f"found: /assets/{name} (loaded by the page scripts), {len(resp.text.splitlines())} lines")
+        loaded[name] = scripts[name] = resp.text
+        queue.append(name)
+base_script_name = next((n for n, c in scripts.items() if "__vite__mapDeps" in c), None)
+assert base_script_name, f"the main bundle (__vite__mapDeps) was not found in {', '.join(scripts)} or the scripts they load"
 base_script = scripts[base_script_name]
 print(f"main bundle: {base_script_name}")
 
