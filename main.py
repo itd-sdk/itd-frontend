@@ -4,6 +4,7 @@ from datetime import datetime
 from os import environ, makedirs, remove
 from os.path import basename, dirname, isdir, isfile, join
 from re import compile as re_compile
+from json import loads
 from re import IGNORECASE, escape, findall, search
 from re import sub as re_sub
 from shutil import move, rmtree
@@ -75,13 +76,31 @@ FORCE = "--force" in argv
 print("find scripts")
 scripts = {}  # file name -> content, every <script src> of the page
 page_html = get(ORIGIN).text
+# Since 27.12 the page imports the bundle by a stable name and an import map points it at the current file:
+# {"imports":{"/assets/acd6c….js":"/assets/a588….js"}}. The browser loads the target, so the target is saved
+aliases = {}
+for script in BeautifulSoup(page_html, "html.parser").find_all("script", attrs={"type": "importmap"}):
+    try:
+        for key, target in (loads(script.string or "{}").get("imports") or {}).items():
+            if urlparse(key).path.startswith("/assets/") and urlparse(target).path.startswith("/assets/"):
+                aliases[basename(urlparse(key).path)] = basename(urlparse(target).path)
+    except ValueError:
+        print("  warning: the import map is not JSON")
+page_srcs = []
 for script in BeautifulSoup(page_html, "html.parser").find_all("script"):
     src = script.attrs.get("src")
-    if not src:
+    if src:
+        page_srcs.append(str(src))
+    elif script.attrs.get("type") == "module":
+        # an inline module: import "/assets/x.js"
+        page_srcs += findall(r'(?:import|from)\s*["\'](/assets/[\w.-]+\.js)["\']', script.string or "")
+for src in page_srcs:
+    name = basename(urlparse(src).path)
+    name = aliases.get(name, name)
+    if name in scripts:
         continue
-    name = basename(urlparse(str(src)).path)
-    print(f"found: {src}", end="")
-    scripts[name] = get(urljoin(f"{ORIGIN}/", str(src))).text
+    print(f"found: /assets/{name}", end="")
+    scripts[name] = get(f"{ORIGIN}/assets/{name}").text
     print(f", loaded {len(scripts[name].splitlines())} lines")
 assert scripts, "No scripts found on the page"
 page_script_names = set(scripts)
@@ -104,6 +123,7 @@ loaded = dict(scripts)
 queue = list(scripts)
 while queue and not any("__vite__mapDeps" in c for c in scripts.values()):
     for name in script_ref.findall(loaded[queue.pop(0)]):
+        name = aliases.get(name, name)
         if name in loaded:
             continue
         resp = get(f"{ORIGIN}/assets/{name}")
@@ -155,7 +175,8 @@ if isfile("events.txt"):
         event_seeds |= {line.split("#")[0].strip() for line in fl} - {""}
 for name, code in scripts.items():
     # an event loader imports the app's stores from the main bundle (checkpoint-observe, the captcha, does not)
-    if name == base_script_name or base_script_name not in code:
+    bundle_names = {base_script_name} | {k for k, v in aliases.items() if v == base_script_name}
+    if name == base_script_name or not any(n in code for n in bundle_names):
         continue
     event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[\w./-]*)["\'`]', code) if not EVENT_SKIP.match(p)}
 event_seeds |= set(findall(r'["\'`](/public/events/[\w-]+)/?["\'`]', base_script))
