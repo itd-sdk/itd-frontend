@@ -338,6 +338,9 @@ for component_name, info in page_imports.items():
 
     for idx in info["dep_indices"]:
         filename = dep_files[idx]
+        # the main bundle under its import-map name: saved already, the stale file under that name is not wanted
+        if aliases.get(filename, filename) in scripts:
+            continue
         dest_dir = "raw" if filename in shared_files else page_dir
         dest_path = f"{dest_dir}/{filename}"
 
