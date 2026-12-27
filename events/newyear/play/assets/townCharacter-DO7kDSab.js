@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";import{h as t,i as n,r,y as i}from"./interface-BEiqHcQ0.js";var a;function o(){return(o=e((async()=>{await t(),a=(e,t,a,o,s,c,l,u,d,f,p)=>{let{sprite:m,hand:h}=i(o,s,c,l,u,d,{stride:p});f&&(f.outlineSprite=m.canvas);let g=t-(n>>1),_=a-r+2;return e.drawImage(m.canvas,g,_),{x:g+h.x,y:_+h.y}}})))()}export{o as n,a as t};

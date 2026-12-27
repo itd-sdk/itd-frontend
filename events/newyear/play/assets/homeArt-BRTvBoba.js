@@ -1,0 +1,1 @@
+import{n as e,x as t}from"./homeArt-B6N0L53T.js";await e();export{t as ornament};

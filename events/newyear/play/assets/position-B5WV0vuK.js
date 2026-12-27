@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";function t(e,t){n=e,r=()=>t(e.x,e.y)?.y??0}var n,r;function i(){return(i=e((()=>{r=()=>0})))()}export{r as i,i as n,n as r,t};
