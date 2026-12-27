@@ -159,6 +159,8 @@ for name, code in scripts.items():
         continue
     event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[\w./-]*)["\'`]', code) if not EVENT_SKIP.match(p)}
 event_seeds |= set(findall(r'["\'`](/public/events/[\w-]+)/?["\'`]', base_script))
+# apps the bundle frames by a directory path: src:`/newyear/play/${q}`, `/newyear/play/?card=${e}`
+event_seeds |= {p for p in findall(r'\bsrc\s*:\s*["\'`](/[a-z][\w-]*/(?:[a-z][\w-]*/)*)(?:\$\{|\?|["\'`])', base_script) if not EVENT_SKIP.match(p)}
 portal = get(f"{ORIGIN}/api/v1/portal")
 if portal.status_code == 200 and portal.text.lstrip().startswith("{"):
     # a path, or an absolute URL of the site ("url": "https://xn--d1ah4a.com/newyear")
