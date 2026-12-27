@@ -71,6 +71,8 @@ def clear_dir(path):
 
 
 ORIGIN = environ.get("ITD_ORIGIN", "https://xn--d1ah4a.com").rstrip("/")
+CDN_IN_BUNDLE = "https://cdn.xn--d1ah4a.com"  # how the bundle spells the CDN
+CDN = environ.get("ITD_CDN", CDN_IN_BUNDLE).rstrip("/")  # where its files are downloaded from
 FORCE = "--force" in argv
 
 print("find scripts")
@@ -256,6 +258,39 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
         event_queue += [(p, page) for p in event_refs(base, page, body.decode("utf-8", "replace")) if p not in event_seen]
 print(f"events: {len(event_seeds)} seeds, {event_saved} files downloaded, {len(event_seen)} checked            ")
 
+# The winter game (and maybe later apps) load parts of themselves as encrypted packs listed in a delivery manifest
+# (<meta name="delivery" content="./sources-….json">): {"key", "steps": {step: [{hash, length, urls: [S3 link that
+# expires, "https://cdn.xn--d1ah4a.com/static/content/<hash>"]}]}}. The key is in the manifest, so the packs are
+# kept as they are: events/…/content/<hash>, from the CDN link that does not expire
+pack_saved = pack_failed = 0
+for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
+    try:
+        with open(manifest, encoding="utf-8") as fl:
+            steps = loads(fl.read()).get("steps") or {}
+    except ValueError:
+        print(f"  warning: {manifest} is not JSON")
+        continue
+    for item in [i for items in steps.values() for i in items]:
+        name = str(item.get("hash", ""))
+        cdn_url = next((u for u in item.get("urls", []) if u.startswith(f"{CDN_IN_BUNDLE}/static/content/")), None)
+        if not search(r"^[a-f0-9]{64}$", name) or not cdn_url:
+            continue
+        target = join(dirname(manifest), "content", name)
+        if isfile(target):
+            continue
+        resp = get(CDN + cdn_url[len(CDN_IN_BUNDLE):])
+        if resp.status_code != 200 or resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            pack_failed += 1
+            print(f"  warning: pack {name[:12]}… of {manifest}: HTTP {resp.status_code}")
+            continue
+        makedirs(dirname(target), exist_ok=True)
+        with open(target, "wb") as fl:
+            fl.write(resp.content)
+        pack_saved += 1
+        print(f"  [packs] {name[:16]}… {len(resp.content) // 1024} KB          ", end="\r")
+if pack_saved or pack_failed:
+    print(f"packs: {pack_saved} downloaded, {pack_failed} failed                    ")
+
 # File names carry content hashes: the same set of names as in raw/ means nothing changed on the site
 expected = set(scripts) | set(page_links) | set(dep_files) | lazy_chunks | workers | {info["js_file"] for info in page_imports.values()}
 current = {basename(p) for p in glob_module.glob("raw/**/*", recursive=True) if not isdir(p)}
@@ -358,8 +393,6 @@ print("all files downloaded              ")
 # static/ mirrors the site's paths: index.html, assets/ (images, sounds, fonts the bundle references, the chat
 # reaction pictures), files the page loads from the site root, cdn/ (the CDN files and the UI icons).
 # The same rules as itd-backend deploy/frontend/build.ts, so a build needs no access to the site.
-CDN_IN_BUNDLE = "https://cdn.xn--d1ah4a.com"  # how the bundle spells the CDN
-CDN = environ.get("ITD_CDN", CDN_IN_BUNDLE).rstrip("/")  # where its files are downloaded from
 BINARY_EXT = "png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|json|webmanifest"
 static_ref = re_compile(rf"(?<![.\w/])/?assets/((?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.(?:{BINARY_EXT}))")
 root_ref = re_compile(r'(?:href|src|content)="/(?!assets/|/)([^"?#]+\.[a-z0-9]+)"', IGNORECASE)
