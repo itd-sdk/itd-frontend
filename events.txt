@@ -1,0 +1,3 @@
+# Event pages of итд.com to archive in events/ (one site path per line), in addition to what main.py finds itself:
+# the portal API, the page's loader scripts (recap-attach.js) and /public/events/* in the bundle.
+/newyear

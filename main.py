@@ -84,6 +84,7 @@ for script in BeautifulSoup(page_html, "html.parser").find_all("script"):
     scripts[name] = get(urljoin(f"{ORIGIN}/", str(src))).text
     print(f", loaded {len(scripts[name].splitlines())} lines")
 assert scripts, "No scripts found on the page"
+page_script_names = set(scripts)
 # stylesheets and preloads the page links from /assets (the main stylesheet is linked only here, not from JS)
 page_links = {}
 for link in BeautifulSoup(page_html, "html.parser").find_all("link"):
@@ -139,6 +140,87 @@ lazy_chunks = set(findall(r'import\("\./([^"]+)"\)', base_script))
 workers = set(findall(r'serviceWorker\s*\.register\(\s*"/([\w.-]+\.js)"', base_script))
 
 print(f"found {len(page_imports)} pages: {', '.join(page_imports.keys())}")
+
+# --- Events: separate apps outside the main bundle, archived in events/ (site paths; never cleaned, so ended
+# events stay). Seeds: the portal API (Halloween: framePath, assetManifestUrl), absolute paths in the page's own
+# scripts (recap-attach.js -> /anniversary26/r08/entry.js), /public/events/* in the bundle, and events.txt.
+# Runs before the early exit: an event can start without a new bundle.
+EVENT_EXT = "js|mjs|css|html|json|webmanifest|png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|glb|gltf|bin|wasm|riv|lottie"
+EVENT_SKIP = re_compile(r"^/(?:api|assets|cdn|uploads|@)(?:/|$)")
+EVENT_LIMIT = 3000
+event_seeds = {"/newyear"}
+if isfile("events.txt"):
+    with open("events.txt", encoding="utf-8") as fl:
+        event_seeds |= {line.split("#")[0].strip() for line in fl} - {""}
+for name, code in scripts.items():
+    if name == base_script_name:
+        continue
+    event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[^"\'`\s?#]*)["\'`]', code) if not EVENT_SKIP.match(p)}
+event_seeds |= set(findall(r'["\'`](/public/events/[\w-]+)/?["\'`]', base_script))
+portal = get(f"{ORIGIN}/api/v1/portal")
+if portal.status_code == 200 and portal.text.lstrip().startswith("{"):
+    found = findall(r'"(?:framePath|route|url|assetManifestUrl|entry|entryUrl)"\s*:\s*"(/[^"]+)"', portal.text)
+    event_seeds |= set(found)
+    print(f"portal: {', '.join(found) or 'no event'}")
+
+
+def event_refs(url: str, page: str, text: str):
+    """same-origin files a page, script, stylesheet or manifest of an event refers to; a string in a script
+    (fetch, img.src) is relative to the page, an import to the script: both are tried"""
+    refs = set(findall(r'(?:src|href|poster|data-src)\s*=\s*["\']([^"\'#?]+)', text))
+    refs |= {u.split(",")[0].split(" ")[0] for u in findall(r'srcset\s*=\s*["\']([^"\']+)', text)}
+    refs |= set(findall(r'url\(\s*["\']?([^"\')?#]+)', text))
+    refs |= set(findall(r'@import\s+["\']([^"\']+)', text))
+    refs |= set(findall(r'(?:import\s*\(|from\s*|import\s+)["\'`]([^"\'`]+)["\'`]', text))
+    refs |= set(findall(rf'["\'`]((?:\.{{0,2}}/)?[\w./-]+\.(?:{EVENT_EXT}))["\'`]', text))
+    for ref in refs:
+        for base in {url, page}:
+            target = urlparse(urljoin(base, ref.strip()))
+            if target.scheme in ("http", "https") and f"{target.scheme}://{target.netloc}" == ORIGIN and not EVENT_SKIP.match(target.path):
+                yield target.path
+
+
+def event_file(path: str):
+    """events/<site path>; a directory-like path (an HTML page) is saved as its index.html"""
+    rel = path.strip("/")
+    return join("events", rel, "index.html") if not search(r"\.[A-Za-z0-9]+$", rel) else join("events", rel)
+
+
+# (site path, the page it belongs to)
+event_queue = [(p, f"{ORIGIN}{p}" + ("" if search(r"\.[A-Za-z0-9]+$", p) or p.endswith("/") else "/")) for p in sorted(event_seeds)]
+event_seen = set()
+event_saved = 0
+while event_queue and len(event_seen) < EVENT_LIMIT:
+    path, page = event_queue.pop(0)
+    if path in event_seen:
+        continue
+    event_seen.add(path)
+    target = event_file(path)
+    # hashed names never change: a saved copy is reused
+    if isfile(target) and search(r"[-.][0-9A-Za-z_]{8,}\.[a-z0-9]+$", path):
+        with open(target, "rb") as fl:
+            body = fl.read()
+    else:
+        resp = get(f"{ORIGIN}{path}")
+        body = resp.content
+        if resp.status_code != 200:
+            continue
+        # a page with the main page's scripts is the SPA itself (its route's code is in raw/)
+        if target.endswith("index.html") and (any(n in resp.text for n in page_script_names) or not is_html_text(resp.text)):
+            continue
+        if not target.endswith((".html", ".htm")) and is_html_text(resp.text):
+            continue  # an HTML fallback served instead of the file
+        makedirs(dirname(target), exist_ok=True)
+        with open(target, "wb") as fl:
+            fl.write(body)
+        event_saved += 1
+        print(f"  [events] {path}                    ", end="\r")
+    if search(r"\.(?:html?|m?js|css|json|webmanifest)$", target):
+        base = f"{ORIGIN}{path}" + ("/" if target.endswith("index.html") and not path.endswith("/") else "")
+        if target.endswith("index.html"):
+            page = base
+        event_queue += [(p, page) for p in event_refs(base, page, body.decode("utf-8", "replace")) if p not in event_seen]
+print(f"events: {len(event_seeds)} seeds, {event_saved} files downloaded, {len(event_seen)} checked            ")
 
 # File names carry content hashes: the same set of names as in raw/ means nothing changed on the site
 expected = set(scripts) | set(page_links) | set(dep_files) | lazy_chunks | workers | {info["js_file"] for info in page_imports.values()}
