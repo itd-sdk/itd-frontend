@@ -103,7 +103,6 @@ for src in page_srcs:
     scripts[name] = get(f"{ORIGIN}/assets/{name}").text
     print(f", loaded {len(scripts[name].splitlines())} lines")
 assert scripts, "No scripts found on the page"
-page_script_names = set(scripts)
 # stylesheets and preloads the page links from /assets (the main stylesheet is linked only here, not from JS)
 page_links = {}
 for link in BeautifulSoup(page_html, "html.parser").find_all("link"):
@@ -181,7 +180,7 @@ for name, code in scripts.items():
     event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[\w./-]*)["\'`]', code) if not EVENT_SKIP.match(p)}
 event_seeds |= set(findall(r'["\'`](/public/events/[\w-]+)/?["\'`]', base_script))
 # apps the bundle frames by a directory path: src:`/newyear/play/${q}`, `/newyear/play/?card=${e}`
-event_seeds |= {p for p in findall(r'\bsrc\s*:\s*["\'`](/[a-z][\w-]*/(?:[a-z][\w-]*/)*)(?:\$\{|\?|["\'`])', base_script) if not EVENT_SKIP.match(p)}
+event_seeds |= {p for p in findall(r'\bsrc\s*:\s*["\'`](/[a-z][\w-]*/(?:[a-z][\w-]*/)*(?:[\w-]+\.html?)?)(?:\$\{|\?|["\'`])', base_script) if not EVENT_SKIP.match(p)}
 portal = get(f"{ORIGIN}/api/v1/portal")
 if portal.status_code == 200 and portal.text.lstrip().startswith("{"):
     # a path, or an absolute URL of the site ("url": "https://xn--d1ah4a.com/newyear")
@@ -217,6 +216,8 @@ def event_file(path: str):
     return join("events", rel, "index.html") if not search(r"\.[A-Za-z0-9]+$", rel) else join("events", rel)
 
 
+# the site's own page names the main bundle (or its import-map name); a framed app such as the game does not
+spa_markers = {base_script_name} | {k for k, v in aliases.items() if v == base_script_name}
 # (site path, the page it belongs to)
 event_queue = [(p, f"{ORIGIN}{p}" + ("" if search(r"\.[A-Za-z0-9]+$", p) or p.endswith("/") else "/")) for p in sorted(event_seeds)]
 event_seen = set()
@@ -237,7 +238,7 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
         if resp.status_code != 200:
             continue
         # a page with the main page's scripts is the SPA itself (its route's code is in raw/)
-        if target.endswith("index.html") and (any(n in resp.text for n in page_script_names) or not is_html_text(resp.text)):
+        if target.endswith((".html", ".htm")) and (any(n in resp.text for n in spa_markers) or (target.endswith("index.html") and not is_html_text(resp.text))):
             if path in event_seeds and is_html_text(resp.text):
                 print(f"  {path}: a route of the site, its code is in raw/")
             continue
@@ -334,7 +335,9 @@ for name in sorted(workers):
     else:
         print(f"  warning: /{name}: HTTP {resp.status_code}")
 while pending:
+    # a chunk importing the bundle by its import-map name gets the mapped file (saved already), not the stale one
     filename = pending.pop()
+    filename = aliases.get(filename, filename)
     if filename in saved:
         continue
     saved.add(filename)
