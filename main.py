@@ -142,9 +142,10 @@ workers = set(findall(r'serviceWorker\s*\.register\(\s*"/([\w.-]+\.js)"', base_s
 print(f"found {len(page_imports)} pages: {', '.join(page_imports.keys())}")
 
 # --- Events: separate apps outside the main bundle, archived in events/ (site paths; never cleaned, so ended
-# events stay). Seeds: the portal API (Halloween: framePath, assetManifestUrl), absolute paths in the page's own
-# scripts (recap-attach.js -> /anniversary26/r08/entry.js), /public/events/* in the bundle, and events.txt.
-# Runs before the early exit: an event can start without a new bundle.
+# events stay). Seeds: the portal API (Halloween: framePath, assetManifestUrl; winter: url), absolute paths in the
+# page scripts that plug into the app (recap-attach.js -> /anniversary26/r08/entry.js), /public/events/* in the
+# bundle, and events.txt. An event that is a route of the site (winter: /newyear, winterUI in the bundle) has
+# its code in raw/ already. Runs before the early exit: an event can start without a new bundle.
 EVENT_EXT = "js|mjs|css|html|json|webmanifest|png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|glb|gltf|bin|wasm|riv|lottie"
 EVENT_SKIP = re_compile(r"^/(?:api|assets|cdn|uploads|@)(?:/|$)")
 EVENT_LIMIT = 3000
@@ -153,15 +154,22 @@ if isfile("events.txt"):
     with open("events.txt", encoding="utf-8") as fl:
         event_seeds |= {line.split("#")[0].strip() for line in fl} - {""}
 for name, code in scripts.items():
-    if name == base_script_name:
+    # an event loader imports the app's stores from the main bundle (checkpoint-observe, the captcha, does not)
+    if name == base_script_name or base_script_name not in code:
         continue
-    event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[^"\'`\s?#]*)["\'`]', code) if not EVENT_SKIP.match(p)}
+    event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[\w./-]*)["\'`]', code) if not EVENT_SKIP.match(p)}
 event_seeds |= set(findall(r'["\'`](/public/events/[\w-]+)/?["\'`]', base_script))
 portal = get(f"{ORIGIN}/api/v1/portal")
 if portal.status_code == 200 and portal.text.lstrip().startswith("{"):
-    found = findall(r'"(?:framePath|route|url|assetManifestUrl|entry|entryUrl)"\s*:\s*"(/[^"]+)"', portal.text)
-    event_seeds |= set(found)
-    print(f"portal: {', '.join(found) or 'no event'}")
+    # a path, or an absolute URL of the site ("url": "https://xn--d1ah4a.com/newyear")
+    found = set()
+    for value in findall(r'"(?:framePath|route|url|assetManifestUrl|entry|entryUrl)"\s*:\s*"([^"]+)"', portal.text):
+        target = urlparse(urljoin(f"{ORIGIN}/", value))
+        if f"{target.scheme}://{target.netloc}" == ORIGIN and target.path not in ("", "/"):
+            found.add(target.path)
+    title = search(r'"title"\s*:\s*"([^"]*)"', portal.text)
+    event_seeds |= found
+    print(f"portal: {(title.group(1) + ' ') if title and found else ''}{', '.join(sorted(found)) or 'no event'}")
 
 
 def event_refs(url: str, page: str, text: str):
@@ -207,6 +215,8 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
             continue
         # a page with the main page's scripts is the SPA itself (its route's code is in raw/)
         if target.endswith("index.html") and (any(n in resp.text for n in page_script_names) or not is_html_text(resp.text)):
+            if path in event_seeds and is_html_text(resp.text):
+                print(f"  {path}: a route of the site, its code is in raw/")
             continue
         if not target.endswith((".html", ".htm")) and is_html_text(resp.text):
             continue  # an HTML fallback served instead of the file
