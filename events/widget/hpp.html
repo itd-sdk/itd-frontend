@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+  <head><script type="importmap">{"imports":{"/assets/acd6c615252e26f5ceb.js":"/assets/a588b00789d5d5f7a9a.js"}}</script>
+    <script>
+      (function() {
+        try {
+          var stored = localStorage.getItem('theme-storage');
+          var theme = 'system';
+          if (stored) {
+            var parsed = JSON.parse(stored);
+            theme = parsed.state && parsed.state.theme ? parsed.state.theme : 'system';
+          }
+          var actualTheme = theme;
+          if (theme === 'system') {
+            actualTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          }
+          document.documentElement.setAttribute('data-theme', actualTheme);
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      })();
+    </script>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://cdn.jsdelivr.net https://*.xn--d1ah4a.com https://*.basemaps.cartocdn.com; media-src 'self' blob: https://*.xn--d1ah4a.com; frame-src 'self' https://challenges.cloudflare.com https://captcha.xn--d1ah4a.com; connect-src 'self' https://challenges.cloudflare.com https://*.xn--d1ah4a.com wss://xn--d1ah4a.com wss://*.xn--d1ah4a.com;" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="apple-itunes-app" content="app-id=6759969018" />
+    <title>ИТД</title>
+    <script type="module">import "/assets/acd6c615252e26f5ceb.js";</script>
+    <link rel="stylesheet" crossorigin href="/assets/style-37d07214dc7fbe7194.css">
+  <style>[data-purchase-step="routes"] [data-purchase-heading]{text-align:center}</style>
+      <script defer src="/assets/checkpoint-observe-bac39bb0cd40.js"></script>
+<script type="module" src="/assets/afd605fd28b59c8e5d4.js"></script>
+<link rel="stylesheet" href="/anniversary26/r08/layout-6f72d2858c95.css">
+<style id="itd-neutral-brand">.Jb1a .xxIo>span.eKPd[aria-hidden="true"]{display:none!important}.Jb1a .Mrfw .Eu30::after{content:none!important}</style></head>
+  <body>
+    <div id="root"></div>
+
+  
+</body>
+</html>
