@@ -196,13 +196,19 @@ portal = get(f"{ORIGIN}/api/v1/portal")
 if portal.status_code == 200 and portal.text.lstrip().startswith("{"):
     # a path, or an absolute URL of the site ("url": "https://xn--d1ah4a.com/newyear")
     found = set()
-    for value in findall(r'"(?:framePath|route|url|assetManifestUrl|entry|entryUrl)"\s*:\s*"([^"]+)"', portal.text):
+    try:
+        portal_data = loads(portal.text)
+    except ValueError:
+        portal_data = {}
+    # the values are JSON strings ("https:\/\/xn--d1ah4a.com\/newyear" in the raw text)
+    portal_values = [v for k, v in portal_data.items() if k in ("framePath", "route", "url", "assetManifestUrl", "entry", "entryUrl")] if isinstance(portal_data, dict) else []
+    for value in [v for v in portal_values if isinstance(v, str) and v]:
         target = urlparse(urljoin(f"{ORIGIN}/", value))
         if f"{target.scheme}://{target.netloc}" == ORIGIN and target.path not in ("", "/"):
             found.add(target.path)
-    title = search(r'"title"\s*:\s*"([^"]*)"', portal.text)
+    title = portal_data.get("title") if isinstance(portal_data, dict) else None
     event_seeds |= found
-    print(f"portal: {(title.group(1) + ' ') if title and found else ''}{', '.join(sorted(found)) or 'no event'}")
+    print(f"portal: {(str(title) + ' ') if title and found else ''}{', '.join(sorted(found)) or 'no event'}")
 
 
 def event_refs(url: str, page: str, text: str):
@@ -281,6 +287,7 @@ print(f"events: {len(event_seeds)} seeds, {event_saved} files downloaded, {len(e
 # expires, "https://cdn.xn--d1ah4a.com/static/content/<hash>"]}]}}. The key is in the manifest, so the packs are
 # kept as they are: events/…/content/<hash>, from the CDN link that does not expire
 pack_saved = pack_failed = 0
+pack_missed = set()  # a pack listed by both manifests is asked for once
 for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
     try:
         with open(manifest, encoding="utf-8") as fl:
@@ -294,25 +301,31 @@ for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
         if not search(r"^[a-f0-9]{64}$", name) or not cdn_url:
             continue
         target = join(dirname(manifest), "content", name)
-        if isfile(target):
+        if isfile(target) or name in pack_missed:
             continue
         # the CDN first, then the other links of the item (signed S3 links, valid for a while after the parse)
         resp = None
+        tried = []
         for url in [CDN + cdn_url[len(CDN_IN_BUNDLE):]] + [u for u in item.get("urls", []) if u != cdn_url]:
+            host = urlparse(url).netloc
             try:
                 resp = session.get(url, headers={"User-Agent": UA}, timeout=120)
             except Exception as error:
-                print(f"  warning: pack {name[:12]}…: {type(error).__name__}")
+                tried.append(f"{host}: {type(error).__name__}")
                 resp = None
                 continue
             # "length" is the decrypted size (the file has a 16-byte tag more): a shorter file was cut off
-            complete = not isinstance(item.get("length"), int) or len(resp.content) >= item["length"]
-            if resp.status_code == 200 and complete and not resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            if resp.status_code != 200 or resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                tried.append(f"{host}: HTTP {resp.status_code}")
+            elif isinstance(item.get("length"), int) and len(resp.content) < item["length"]:
+                tried.append(f"{host}: {len(resp.content)} of {item['length']} bytes")
+            else:
                 break
             resp = None
         if resp is None:
+            pack_missed.add(name)
             pack_failed += 1
-            print(f"  warning: pack {name[:12]}… of {manifest} was not downloaded")
+            print(f"  warning: pack {name[:12]}… ({item.get('kind', '?')}, {', '.join(tried)})")
             continue
         makedirs(dirname(target), exist_ok=True)
         with open(target, "wb") as fl:
