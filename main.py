@@ -2,7 +2,7 @@ import glob as glob_module
 from collections import Counter
 from datetime import datetime
 from os import environ, makedirs, remove
-from os.path import basename, dirname, isdir, isfile, join
+from os.path import basename, dirname, isdir, isfile, join, relpath
 from re import compile as re_compile
 from json import loads
 from re import IGNORECASE, escape, findall, search
@@ -169,7 +169,16 @@ print(f"found {len(page_imports)} pages: {', '.join(page_imports.keys())}")
 # its code in raw/ already. Runs before the early exit: an event can start without a new bundle.
 EVENT_EXT = "js|mjs|css|html|json|webmanifest|png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|glb|gltf|bin|wasm|riv|lottie"
 EVENT_SKIP = re_compile(r"^/(?:api|assets|cdn|uploads|@)(?:/|$)")
-EVENT_LIMIT = 3000
+EVENT_LIMIT = 20000
+# a hashed name never changes: "x-<8 chars of base64url>.png" (vite), "x.<hex>.js", "x-<hex>.json"
+EVENT_HASHED = re_compile(r"(?:-(?![a-z]{8}\.)[\w-]{8}|[-.][0-9a-f]{8,})\.[a-z0-9]+$")
+# Guessed paths that were not there: names in a script are tried against both the page and the script, and most
+# of them are not files (sprite keys). Kept in events/missing.txt so later runs do not ask again (--force does).
+EVENT_MISSING_FILE = join("events", "missing.txt")
+event_missing = set()
+if isfile(EVENT_MISSING_FILE) and not FORCE:
+    with open(EVENT_MISSING_FILE, encoding="utf-8") as fl:
+        event_missing = {line.strip() for line in fl} - {""}
 event_seeds = {"/newyear"}
 if isfile("events.txt"):
     with open("events.txt", encoding="utf-8") as fl:
@@ -226,17 +235,19 @@ event_seen = set()
 event_saved = 0
 while event_queue and len(event_seen) < EVENT_LIMIT:
     path, page = event_queue.pop(0)
-    if path in event_seen:
+    if path in event_seen or path in event_missing:
         continue
     event_seen.add(path)
     target = event_file(path)
     # hashed names never change: a saved copy is reused
-    if isfile(target) and search(r"[-.][0-9A-Za-z_]{8,}\.[a-z0-9]+$", path):
+    if isfile(target) and EVENT_HASHED.search(path):
         with open(target, "rb") as fl:
             body = fl.read()
     else:
         resp = get(f"{ORIGIN}{path}")
         body = resp.content
+        if resp.status_code == 404 and path not in event_seeds:
+            event_missing.add(path)
         if resp.status_code != 200:
             continue
         # a page with the main page's scripts is the SPA itself (its route's code is in raw/)
@@ -245,6 +256,7 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
                 print(f"  {path}: a route of the site, its code is in raw/")
             continue
         if not target.endswith((".html", ".htm")) and is_html_text(resp.text):
+            event_missing.add(path)
             continue  # an HTML fallback served instead of the file
         makedirs(dirname(target), exist_ok=True)
         with open(target, "wb") as fl:
@@ -256,6 +268,12 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
         if target.endswith("index.html"):
             page = base
         event_queue += [(p, page) for p in event_refs(base, page, body.decode("utf-8", "replace")) if p not in event_seen]
+if event_missing:
+    makedirs("events", exist_ok=True)
+    with open(EVENT_MISSING_FILE, "w", encoding="utf-8") as fl:
+        fl.write("\n".join(sorted(event_missing)) + "\n")
+if event_queue:
+    print(f"  warning: events: stopped at {EVENT_LIMIT} paths, {len(event_queue)} left")
 print(f"events: {len(event_seeds)} seeds, {event_saved} files downloaded, {len(event_seen)} checked            ")
 
 # The winter game (and maybe later apps) load parts of themselves as encrypted packs listed in a delivery manifest
@@ -316,6 +334,14 @@ if current:
     print(f"changed files: {len(added)} new")
     for name in added:
         print(f"  + {name}")
+
+# wakaru takes most of the run: a script that did not change keeps its decompiled copy (raw/x.js -> decompiled/x.js)
+previous_js = {}
+for old in glob_module.glob("raw/**/*.js", recursive=True):
+    old_out = join("decompiled", relpath(old, "raw"))
+    if isfile(old_out):
+        with open(old, "rb") as fl_raw, open(old_out, "rb") as fl_out:
+            previous_js[basename(old)] = (fl_raw.read(), fl_out.read())
 
 print("clear old files")
 clear_dir("raw")
@@ -486,9 +512,21 @@ all_js_files = [
     f.replace("\\", "/") for f in glob_module.glob("raw/**/*.js", recursive=True)
 ]
 
-print(f"decompiling {len(all_js_files)} JS files...")
+reused_js = {}
+for js in all_js_files:
+    with open(js, "rb") as fl:
+        same = previous_js.get(basename(js), (None,))[0] == fl.read()
+    if same:
+        reused_js[basename(js)] = previous_js[basename(js)][1]
+fresh_js = [js for js in all_js_files if basename(js) not in reused_js]
+
+print(f"decompiling {len(fresh_js)} JS files ({len(reused_js)} unchanged)...")
 makedirs("decompiled_tmp", exist_ok=True)
-run(["wakaru", "unminify"] + all_js_files + ["-o", "decompiled_tmp/", "-f"], check=True)
+if fresh_js:
+    run(["wakaru", "unminify"] + fresh_js + ["-o", "decompiled_tmp/", "-f"], check=True)
+for name, content in reused_js.items():
+    with open(join("decompiled_tmp", name), "wb") as fl:
+        fl.write(content)
 
 # Find all files wakaru produced (may mirror directory structure)
 produced = {
