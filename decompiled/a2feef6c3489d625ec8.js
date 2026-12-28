@@ -9966,7 +9966,7 @@ const SN = (e, t = false) => {
       return o;
     }
   }
-  const n = t ? "reload" : vN ? "no-cache" : "force-cache";
+  const n = t ? "reload" : "no-cache";
 
   const s = fetch(yN(e), { cache: n })
     .then(async (r) => {
@@ -11475,7 +11475,7 @@ const bx = {
   [re.ACCOUNT_DEACTIVATED]: "Аккаунт деактивирован",
   [re.ACCOUNT_EMAIL_DOMAIN_NOT_ALLOWED]:
     "Почта этого домена не поддерживается",
-  [re.ACCOUNT_INVALID_CREDENTIALS]: "Неверный email или пароль",
+  [re.ACCOUNT_INVALID_CREDENTIALS]: "Неверный ник Telegram или пароль",
   [re.ACCOUNT_TEMPORARILY_LOCKED]:
     "Аккаунт временно заблокирован. Попробуйте позже",
   [re.ACCOUNT_CURRENT_PASSWORD_INCORRECT]: "Неверный текущий пароль",
@@ -37685,12 +37685,6 @@ const fD = () => {
                     icon: c(Fp, {}),
                     children: "Поиск",
                   }),
-                  c(ua, {
-                    href: "/shop",
-                    icon: c(d_, {}),
-                    badge: f,
-                    children: "Магаз",
-                  }),
                   c("a", {
                     onClick: winterOn
                       ? winterUI.rememberWinterOrigin
@@ -37733,15 +37727,6 @@ const fD = () => {
             children: a
               ? c(ae, {
                   children: [
-                    !l?.subscription?.isActive &&
-                      c("button", {
-                        className: wt.logoutButton,
-                        onClick: () => m(true),
-                        children: [
-                          c("span", { children: "⭐" }),
-                          c("span", { children: "ИТД НУКСТА" }),
-                        ],
-                      }),
                     c("button", {
                       className: wt.logoutButton,
                       onClick: w,
@@ -52872,7 +52857,6 @@ const XK = ({ showCreateButton: e = true }) => {
     () => [
       { id: "feed", label: "Лента", icon: a_, href: "/" },
       { id: "messages", label: "Чаты", icon: zp, href: "/chats" },
-      { id: "shop", label: "Магаз", icon: d_, href: "/shop" },
       {
         id: "event",
         label: "Ивент",
@@ -57541,7 +57525,6 @@ function _Z() {
                   c(Ks, { path: "/cookies", slug: "cookies" }),
                   c(gZ, { path: "/onboarding" }),
                   c(eZ, { path: "/search" }),
-                  c(tZ, { path: "/shop/:rest*" }),
                   c(rZ, {
                     path: "/event/alice-ai/:rest*",
                     children: c(sZ, {}),
