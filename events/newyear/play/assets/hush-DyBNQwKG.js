@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";function t(e){e!==n&&(n=e,r.forEach(e=>e()))}var n,r,i,a;function o(){return(o=e((()=>{n=!1,r=[],i=()=>n,a=e=>void r.push(e)})))()}export{a as i,o as n,i as r,t};

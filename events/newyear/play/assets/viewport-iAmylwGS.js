@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";var t,n,r,i;function a(){return(a=e((()=>{t=document.querySelector(`#game`),n={w:480,h:270,scale:2},r={x:0,y:0},i={x:0,y:0}})))()}export{n as a,r as i,a as n,i as r,t};

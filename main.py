@@ -71,6 +71,8 @@ def clear_dir(path):
 
 
 ORIGIN = environ.get("ITD_ORIGIN", "https://xn--d1ah4a.com").rstrip("/")
+CDN_IN_BUNDLE = "https://cdn.xn--d1ah4a.com"  # how the bundle spells the CDN
+CDN = environ.get("ITD_CDN", CDN_IN_BUNDLE).rstrip("/")  # where its files are downloaded from
 FORCE = "--force" in argv
 
 print("find scripts")
@@ -103,7 +105,6 @@ for src in page_srcs:
     scripts[name] = get(f"{ORIGIN}/assets/{name}").text
     print(f", loaded {len(scripts[name].splitlines())} lines")
 assert scripts, "No scripts found on the page"
-page_script_names = set(scripts)
 # stylesheets and preloads the page links from /assets (the main stylesheet is linked only here, not from JS)
 page_links = {}
 for link in BeautifulSoup(page_html, "html.parser").find_all("link"):
@@ -181,7 +182,7 @@ for name, code in scripts.items():
     event_seeds |= {p for p in findall(r'["\'`](/[a-z0-9][\w-]*/[\w./-]*)["\'`]', code) if not EVENT_SKIP.match(p)}
 event_seeds |= set(findall(r'["\'`](/public/events/[\w-]+)/?["\'`]', base_script))
 # apps the bundle frames by a directory path: src:`/newyear/play/${q}`, `/newyear/play/?card=${e}`
-event_seeds |= {p for p in findall(r'\bsrc\s*:\s*["\'`](/[a-z][\w-]*/(?:[a-z][\w-]*/)*)(?:\$\{|\?|["\'`])', base_script) if not EVENT_SKIP.match(p)}
+event_seeds |= {p for p in findall(r'\bsrc\s*:\s*["\'`](/[a-z][\w-]*/(?:[a-z][\w-]*/)*(?:[\w-]+\.html?)?)(?:\$\{|\?|["\'`])', base_script) if not EVENT_SKIP.match(p)}
 portal = get(f"{ORIGIN}/api/v1/portal")
 if portal.status_code == 200 and portal.text.lstrip().startswith("{"):
     # a path, or an absolute URL of the site ("url": "https://xn--d1ah4a.com/newyear")
@@ -217,6 +218,8 @@ def event_file(path: str):
     return join("events", rel, "index.html") if not search(r"\.[A-Za-z0-9]+$", rel) else join("events", rel)
 
 
+# the site's own page names the main bundle (or its import-map name); a framed app such as the game does not
+spa_markers = {base_script_name} | {k for k, v in aliases.items() if v == base_script_name}
 # (site path, the page it belongs to)
 event_queue = [(p, f"{ORIGIN}{p}" + ("" if search(r"\.[A-Za-z0-9]+$", p) or p.endswith("/") else "/")) for p in sorted(event_seeds)]
 event_seen = set()
@@ -237,7 +240,7 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
         if resp.status_code != 200:
             continue
         # a page with the main page's scripts is the SPA itself (its route's code is in raw/)
-        if target.endswith("index.html") and (any(n in resp.text for n in page_script_names) or not is_html_text(resp.text)):
+        if target.endswith((".html", ".htm")) and (any(n in resp.text for n in spa_markers) or (target.endswith("index.html") and not is_html_text(resp.text))):
             if path in event_seeds and is_html_text(resp.text):
                 print(f"  {path}: a route of the site, its code is in raw/")
             continue
@@ -254,6 +257,52 @@ while event_queue and len(event_seen) < EVENT_LIMIT:
             page = base
         event_queue += [(p, page) for p in event_refs(base, page, body.decode("utf-8", "replace")) if p not in event_seen]
 print(f"events: {len(event_seeds)} seeds, {event_saved} files downloaded, {len(event_seen)} checked            ")
+
+# The winter game (and maybe later apps) load parts of themselves as encrypted packs listed in a delivery manifest
+# (<meta name="delivery" content="./sources-….json">): {"key", "steps": {step: [{hash, length, urls: [S3 link that
+# expires, "https://cdn.xn--d1ah4a.com/static/content/<hash>"]}]}}. The key is in the manifest, so the packs are
+# kept as they are: events/…/content/<hash>, from the CDN link that does not expire
+pack_saved = pack_failed = 0
+for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
+    try:
+        with open(manifest, encoding="utf-8") as fl:
+            steps = loads(fl.read()).get("steps") or {}
+    except ValueError:
+        print(f"  warning: {manifest} is not JSON")
+        continue
+    for item in [i for items in steps.values() for i in items]:
+        name = str(item.get("hash", ""))
+        cdn_url = next((u for u in item.get("urls", []) if u.startswith(f"{CDN_IN_BUNDLE}/static/content/")), None)
+        if not search(r"^[a-f0-9]{64}$", name) or not cdn_url:
+            continue
+        target = join(dirname(manifest), "content", name)
+        if isfile(target):
+            continue
+        # the CDN first, then the other links of the item (signed S3 links, valid for a while after the parse)
+        resp = None
+        for url in [CDN + cdn_url[len(CDN_IN_BUNDLE):]] + [u for u in item.get("urls", []) if u != cdn_url]:
+            try:
+                resp = session.get(url, headers={"User-Agent": UA}, timeout=120)
+            except Exception as error:
+                print(f"  warning: pack {name[:12]}…: {type(error).__name__}")
+                resp = None
+                continue
+            # "length" is the decrypted size (the file has a 16-byte tag more): a shorter file was cut off
+            complete = not isinstance(item.get("length"), int) or len(resp.content) >= item["length"]
+            if resp.status_code == 200 and complete and not resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                break
+            resp = None
+        if resp is None:
+            pack_failed += 1
+            print(f"  warning: pack {name[:12]}… of {manifest} was not downloaded")
+            continue
+        makedirs(dirname(target), exist_ok=True)
+        with open(target, "wb") as fl:
+            fl.write(resp.content)
+        pack_saved += 1
+        print(f"  [packs] {name[:16]}… {len(resp.content) // 1024} KB          ", end="\r")
+if pack_saved or pack_failed:
+    print(f"packs: {pack_saved} downloaded, {pack_failed} failed                    ")
 
 # File names carry content hashes: the same set of names as in raw/ means nothing changed on the site
 expected = set(scripts) | set(page_links) | set(dep_files) | lazy_chunks | workers | {info["js_file"] for info in page_imports.values()}
@@ -302,6 +351,9 @@ for component_name, info in page_imports.items():
 
     for idx in info["dep_indices"]:
         filename = dep_files[idx]
+        # the main bundle under its import-map name: saved already, the stale file under that name is not wanted
+        if aliases.get(filename, filename) in scripts:
+            continue
         dest_dir = "raw" if filename in shared_files else page_dir
         dest_path = f"{dest_dir}/{filename}"
 
@@ -334,7 +386,9 @@ for name in sorted(workers):
     else:
         print(f"  warning: /{name}: HTTP {resp.status_code}")
 while pending:
+    # a chunk importing the bundle by its import-map name gets the mapped file (saved already), not the stale one
     filename = pending.pop()
+    filename = aliases.get(filename, filename)
     if filename in saved:
         continue
     saved.add(filename)
@@ -355,8 +409,6 @@ print("all files downloaded              ")
 # static/ mirrors the site's paths: index.html, assets/ (images, sounds, fonts the bundle references, the chat
 # reaction pictures), files the page loads from the site root, cdn/ (the CDN files and the UI icons).
 # The same rules as itd-backend deploy/frontend/build.ts, so a build needs no access to the site.
-CDN_IN_BUNDLE = "https://cdn.xn--d1ah4a.com"  # how the bundle spells the CDN
-CDN = environ.get("ITD_CDN", CDN_IN_BUNDLE).rstrip("/")  # where its files are downloaded from
 BINARY_EXT = "png|svg|jpe?g|webp|gif|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|json|webmanifest"
 static_ref = re_compile(rf"(?<![.\w/])/?assets/((?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.(?:{BINARY_EXT}))")
 root_ref = re_compile(r'(?:href|src|content)="/(?!assets/|/)([^"?#]+\.[a-z0-9]+)"', IGNORECASE)

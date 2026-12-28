@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";import{J as t,q as n}from"./interface-BEiqHcQ0.js";function r(e,t){let r=`${e}x${t}`,a=i.get(r);if(!a){let o=new n(e*2+1,t*2+1);o.ellipse(e+.5,t+.5,e,t,`rgba(24, 34, 84, 0.32)`),a=o.canvas,i.set(r,a)}return a}var i;function a(){return(a=e((()=>{t(),i=new Map})))()}export{r as n,a as t};
