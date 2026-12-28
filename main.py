@@ -278,10 +278,23 @@ for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
         target = join(dirname(manifest), "content", name)
         if isfile(target):
             continue
-        resp = get(CDN + cdn_url[len(CDN_IN_BUNDLE):])
-        if resp.status_code != 200 or resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+        # the CDN first, then the other links of the item (signed S3 links, valid for a while after the parse)
+        resp = None
+        for url in [CDN + cdn_url[len(CDN_IN_BUNDLE):]] + [u for u in item.get("urls", []) if u != cdn_url]:
+            try:
+                resp = session.get(url, headers={"User-Agent": UA}, timeout=120)
+            except Exception as error:
+                print(f"  warning: pack {name[:12]}…: {type(error).__name__}")
+                resp = None
+                continue
+            # "length" is the decrypted size (the file has a 16-byte tag more): a shorter file was cut off
+            complete = not isinstance(item.get("length"), int) or len(resp.content) >= item["length"]
+            if resp.status_code == 200 and complete and not resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                break
+            resp = None
+        if resp is None:
             pack_failed += 1
-            print(f"  warning: pack {name[:12]}… of {manifest}: HTTP {resp.status_code}")
+            print(f"  warning: pack {name[:12]}… of {manifest} was not downloaded")
             continue
         makedirs(dirname(target), exist_ok=True)
         with open(target, "wb") as fl:
