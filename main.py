@@ -288,6 +288,45 @@ print(f"events: {len(event_seeds)} seeds, {event_saved} files downloaded, {len(e
 # kept as they are: events/…/content/<hash>, from the CDN link that does not expire
 pack_saved = pack_failed = 0
 pack_missed = set()  # a pack listed by both manifests is asked for once
+# The saved manifest is reused (a hashed name), so its signed S3 links have expired; some packs are only on S3
+# (the CDN answers 404 and the game falls back to S3). Fresh links come from the site's current manifests.
+fresh_pack_urls = None
+
+
+def download_pack(urls, length):
+    """the first complete answer of the links, and what the others answered"""
+    tried = []
+    for url in urls:
+        host = urlparse(url).netloc
+        try:
+            resp = session.get(url, headers={"User-Agent": UA}, timeout=120)
+        except Exception as error:
+            tried.append(f"{host}: {type(error).__name__}")
+            continue
+        # "length" is the decrypted size (the file has a 16-byte tag more): a shorter file was cut off
+        if resp.status_code != 200 or resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            tried.append(f"{host}: HTTP {resp.status_code}")
+        elif isinstance(length, int) and len(resp.content) < length:
+            tried.append(f"{host}: {len(resp.content)} of {length} bytes")
+        else:
+            return resp, tried
+    return None, tried or ["no links"]
+
+
+def fresh_urls(name: str):
+    global fresh_pack_urls
+    if fresh_pack_urls is None:
+        fresh_pack_urls = {}
+        for saved in glob_module.glob("events/**/sources-*.json", recursive=True):
+            resp = get(f"{ORIGIN}/{relpath(saved, 'events').replace(chr(92), '/')}")
+            try:
+                data = loads(resp.text) if resp.status_code == 200 else {}
+            except ValueError:
+                continue
+            for fresh in [i for items in (data.get("steps") or {}).values() for i in items]:
+                fresh_pack_urls.setdefault(str(fresh.get("hash", "")), fresh.get("urls", []))
+    return fresh_pack_urls.get(name, [])
+
 for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
     try:
         with open(manifest, encoding="utf-8") as fl:
@@ -303,25 +342,11 @@ for manifest in glob_module.glob("events/**/sources-*.json", recursive=True):
         target = join(dirname(manifest), "content", name)
         if isfile(target) or name in pack_missed:
             continue
-        # the CDN first, then the other links of the item (signed S3 links, valid for a while after the parse)
-        resp = None
-        tried = []
-        for url in [CDN + cdn_url[len(CDN_IN_BUNDLE):]] + [u for u in item.get("urls", []) if u != cdn_url]:
-            host = urlparse(url).netloc
-            try:
-                resp = session.get(url, headers={"User-Agent": UA}, timeout=120)
-            except Exception as error:
-                tried.append(f"{host}: {type(error).__name__}")
-                resp = None
-                continue
-            # "length" is the decrypted size (the file has a 16-byte tag more): a shorter file was cut off
-            if resp.status_code != 200 or resp.content[:512].lstrip().lower().startswith((b"<!doctype html", b"<html")):
-                tried.append(f"{host}: HTTP {resp.status_code}")
-            elif isinstance(item.get("length"), int) and len(resp.content) < item["length"]:
-                tried.append(f"{host}: {len(resp.content)} of {item['length']} bytes")
-            else:
-                break
-            resp = None
+        # the CDN first, then the signed S3 links of the site's current manifest
+        resp, tried = download_pack([CDN + cdn_url[len(CDN_IN_BUNDLE):]], item.get("length"))
+        if resp is None:
+            resp, more = download_pack([u for u in fresh_urls(name) if not u.startswith(f"{CDN_IN_BUNDLE}/")], item.get("length"))
+            tried += more
         if resp is None:
             pack_missed.add(name)
             pack_failed += 1
