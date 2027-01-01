@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";import{K as t,q as n}from"./interface-CmKV-g-4.js";function r(e,n){let r=`${e}x${n}`,a=i.get(r);if(!a){let o=new t(e*2+1,n*2+1);o.ellipse(e+.5,n+.5,e,n,`rgba(24, 34, 84, 0.32)`),a=o.canvas,i.set(r,a)}return a}var i;function a(){return(a=e((()=>{n(),i=new Map})))()}export{r as n,a as t};

@@ -1,0 +1,1 @@
+import{t as e}from"./rolldown-runtime-B0lUwjiP.js";import{K as t,q as n}from"./interface-CmKV-g-4.js";import{n as r,t as i}from"./shade-DKv1eo8G.js";function a(e){let n=new t(e.w+2,e.h+4);return i(n.canvas,new Uint8Array(n.w*n.h),[{canvas:e.canvas,x:1,y:0,base:e.h-1}],-1),n}function o(){return(o=e((()=>{n(),r()})))()}export{o as n,a as t};
